@@ -60,6 +60,20 @@ const envSchema = z.object({
   CLOUDINARY_CLOUD_NAME: optionalText,
   CLOUDINARY_API_KEY: optionalText,
   CLOUDINARY_API_SECRET: optionalText,
+
+  // Redis (Upstash). Optional: without it the server still runs, with rate
+  // limits kept in memory and live updates staying on this server.
+  REDIS_URL: optionalText,
+
+  // Also pass live-update events through Redis so that other running servers
+  // can deliver them. Only useful with more than one server instance.
+  REALTIME_FANOUT: z
+    .string()
+    .optional()
+    .transform((v) => v?.trim().toLowerCase() === "true"),
+
+  // How long public search results are kept in memory. 0 turns the cache off.
+  SEARCH_CACHE_SECONDS: z.coerce.number().int().min(0).max(600).default(30),
 });
 
 const parsed = envSchema.safeParse(process.env);

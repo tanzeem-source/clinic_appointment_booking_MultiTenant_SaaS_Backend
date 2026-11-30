@@ -1,13 +1,19 @@
+import crypto from "crypto";
 import { Request, Response } from "express";
+import { env } from "../config/env";
+import { redis, logRedisProblem } from "../config/redis";
 
 // Live updates over server-sent events (SSE): a one-way stream from the server
-// to the browser. Everything here lives in this process's memory, so it works
-// for a single running instance. Sharing events between several instances
-// needs something like Redis pub/sub (the caching day).
+// to the browser. Each server keeps its own open streams in memory. With
+// REALTIME_FANOUT=true and Redis available, events are also passed through
+// Redis so streams held by OTHER running servers receive them too.
 
 export const MAX_STREAMS_TOTAL = 500;
 export const MAX_STREAMS_PER_IP = 10;
 const HEARTBEAT_MS = 25_000;
+
+const INSTANCE_ID = crypto.randomUUID();
+const FANOUT_CHANNEL = "clinic-booking:realtime";
 
 interface StreamClient {
   res: Response;
@@ -125,21 +131,92 @@ const heartbeat = setInterval(() => {
 }, HEARTBEAT_MS);
 heartbeat.unref();
 
-const publish = (
+const deliverLocal = (
   registry: Registry,
+  key: string,
+  event: string,
+  message: unknown,
+): void => {
+  const set = registry.get(key);
+  if (!set) return;
+  for (const client of [...set]) writeEvent(client, event, message);
+};
+
+type StreamKind = "doctor" | "user";
+
+const registryFor = (kind: StreamKind): Registry =>
+  kind === "doctor" ? doctorStreams : userStreams;
+
+const publish = (
+  kind: StreamKind,
   key: string,
   event: string,
   payload: Record<string, unknown>,
 ): void => {
   try {
-    const set = registry.get(key);
-    if (!set) return;
     const message = { ...payload, at: new Date().toISOString() };
-    for (const client of [...set]) writeEvent(client, event, message);
+
+    // Streams on THIS server get it immediately, whether or not Redis works.
+    deliverLocal(registryFor(kind), key, event, message);
+
+    // Streams on other servers get it through Redis, if fan-out is switched on.
+    if (env.REALTIME_FANOUT && redis) {
+      redis
+        .publish(
+          FANOUT_CHANNEL,
+          JSON.stringify({ origin: INSTANCE_ID, kind, key, event, message }),
+        )
+        .catch((err) => logRedisProblem("live update fan-out", err));
+    }
   } catch (err) {
     // Publishing is best-effort and must never break the request that caused it.
     console.error("Failed to publish a live update:", err);
   }
+};
+
+// Listens for events other servers published and delivers them to this
+// server's open streams. Call once at startup. Does nothing unless Redis is
+// configured and REALTIME_FANOUT=true. Events published while this server's
+// Redis connection is down are not replayed.
+export const startRealtimeFanout = (): void => {
+  if (!redis || !env.REALTIME_FANOUT) return;
+
+  // A subscribing connection can't be used for anything else, so it gets its
+  // own, and it queues commands until connected.
+  const subscriber = redis.duplicate({
+    enableOfflineQueue: true,
+    commandTimeout: undefined,
+    maxRetriesPerRequest: null,
+  });
+
+  subscriber.on("error", (err) =>
+    logRedisProblem("live update subscriber", err),
+  );
+
+  subscriber.on("message", (_channel, raw) => {
+    try {
+      const data = JSON.parse(raw);
+      if (data.origin === INSTANCE_ID) return; // already delivered locally
+      if (
+        (data.kind !== "doctor" && data.kind !== "user") ||
+        typeof data.key !== "string"
+      )
+        return;
+      deliverLocal(
+        registryFor(data.kind),
+        data.key,
+        String(data.event),
+        data.message,
+      );
+    } catch (err) {
+      console.error("Ignored a malformed live update from Redis:", err);
+    }
+  });
+
+  subscriber
+    .subscribe(FANOUT_CHANNEL)
+    .catch((err) => logRedisProblem("live update subscribe", err));
+  console.log("Live updates are shared through Redis.");
 };
 
 // Tell everyone watching this doctor that something about their availability
@@ -147,12 +224,11 @@ const publish = (
 export const publishDoctorChange = (
   doctorId: string,
   change: AvailabilityChange,
-): void =>
-  publish(doctorStreams, doctorId, "availability", { doctorId, ...change });
+): void => publish("doctor", doctorId, "availability", { doctorId, ...change });
 
 // Nudge one user's inbox. Only a type is sent; the message itself is read from
 // the inbox endpoint. Call it AFTER the database commit.
 export const publishToUser = (
   userId: string,
   payload: { type: string },
-): void => publish(userStreams, userId, "notification", payload);
+): void => publish("user", userId, "notification", payload);

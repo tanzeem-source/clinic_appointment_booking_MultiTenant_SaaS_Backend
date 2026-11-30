@@ -1,5 +1,5 @@
 import { Router } from "express";
-import rateLimit from "express-rate-limit";
+import { createRateLimiter } from "../middlewares/rateLimit.middleware";
 import { authenticateJWT } from "../middlewares/auth.middleware";
 import {
   registerPatient,
@@ -15,19 +15,19 @@ import {
 
 const router = Router();
 
-const otpLimiter = rateLimit({
+// Shared across servers when Redis is available (see rateLimit.middleware.ts).
+const otpLimiter = createRateLimiter({
+  prefix: "otp",
   windowMs: 10 * 60 * 1000,
   limit: 10,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: { error: "Too many requests. Please try again later." },
+  message: "Too many requests. Please try again later.",
 });
 
-const authLimiter = rateLimit({
+const authLimiter = createRateLimiter({
+  prefix: "auth",
   windowMs: 15 * 60 * 1000,
   limit: 30,
-  standardHeaders: true,
-  legacyHeaders: false,
+  message: "Too many requests. Please try again later.",
 });
 
 router.post("/register-patient", authLimiter, registerPatient);

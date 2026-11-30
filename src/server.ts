@@ -3,6 +3,7 @@ import cors from "cors";
 import helmet from "helmet";
 import cookieParser from "cookie-parser";
 import { env } from "./config/env";
+import { redisStatus } from "./config/redis";
 import authRoutes from "./routes/auth.route";
 import clinicRoutes from "./routes/clinic.route";
 import paymentRoutes from "./routes/payment.route";
@@ -14,6 +15,7 @@ import patientRoutes from "./routes/patient.route";
 import devRoutes from "./dev/dev.route";
 import liveDevRoutes from "./dev/live.route";
 import { handleWebhook } from "./controllers/payment.controller";
+import { startRealtimeFanout } from "./services/realtime.service";
 import { errorHandler, notFoundHandler } from "./middlewares/error.middleware";
 
 const app = express();
@@ -42,7 +44,11 @@ app.post(
 app.use(express.json());
 
 app.get("/health", (req: Request, res: Response) => {
-  res.status(200).json({ status: "OK", message: "Backend is up and running!" });
+  res.status(200).json({
+    status: "OK",
+    message: "Backend is up and running!",
+    redis: redisStatus(), // 'disabled' | 'connected' | 'connecting' | 'error'
+  });
 });
 
 app.use("/api/auth", authRoutes);
@@ -59,4 +65,5 @@ app.use(errorHandler);
 
 app.listen(env.PORT, () => {
   console.log(`[server]: Server is running at http://localhost:${env.PORT}`);
+  startRealtimeFanout();
 });
