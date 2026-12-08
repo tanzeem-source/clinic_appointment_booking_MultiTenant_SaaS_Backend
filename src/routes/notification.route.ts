@@ -10,6 +10,8 @@ import {
   getUnreadCount,
   markNotificationRead,
   markAllNotificationsRead,
+  getEmailPreference,
+  setEmailPreference,
 } from "../controllers/notification.controller";
 import { streamMyNotifications } from "../controllers/stream.controller";
 
@@ -43,6 +45,22 @@ router.get(
   requireActiveUser,
   streamLimiter,
   streamMyNotifications,
+);
+
+// Email copies of notifications: each person controls their own.
+router.get(
+  "/email-preference",
+  authenticateJWT,
+  anyRole,
+  notificationLimiter,
+  getEmailPreference,
+);
+router.put(
+  "/email-preference",
+  authenticateJWT,
+  anyRole,
+  notificationLimiter,
+  setEmailPreference,
 );
 
 router.get(

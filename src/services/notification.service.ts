@@ -1,4 +1,6 @@
 import { PoolClient } from "pg";
+import { env } from "../config/env";
+import { kickEmailOutbox } from "./email-outbox.service";
 
 // Add new types here as features arrive. "type" is plain text in the
 // database, so adding one never needs a migration.
@@ -18,6 +20,44 @@ export interface NewNotification {
   data?: Record<string, unknown>;
 }
 
+// Queues an email copy of a notification, inside the same transaction. It sits
+// behind its own savepoint, so if queuing the email ever fails, only the email
+// is lost: the notification itself (and the booking, refund or whatever the
+// caller is doing) carries on. It's skipped for people who turned email
+// notifications off, for deactivated accounts, and when the feature is off.
+const queueEmailCopy = async (
+  client: PoolClient,
+  userId: string,
+  title: string,
+  body: string,
+): Promise<void> => {
+  if (!env.EMAIL_MIRROR_NOTIFICATIONS) return;
+
+  try {
+    await client.query("SAVEPOINT email_copy");
+  } catch (err) {
+    console.error("Could not queue an email copy of a notification:", err);
+    return;
+  }
+
+  try {
+    await client.query(
+      `INSERT INTO "EmailOutbox" ("userId", "toEmail", title, body)
+       SELECT id, email, $2, $3
+       FROM "User"
+       WHERE id = $1 AND "emailNotifications" = TRUE AND "isActive" = TRUE`,
+      [userId, title, body],
+    );
+    await client.query("RELEASE SAVEPOINT email_copy");
+    kickEmailOutbox(); // sends a few seconds later, after the transaction has committed
+  } catch (err) {
+    await client
+      .query("ROLLBACK TO SAVEPOINT email_copy")
+      .catch(() => undefined);
+    console.error("Failed to queue an email copy of a notification:", err);
+  }
+};
+
 // Takes a client so the caller can run it inside its own transaction.
 export const createNotification = async (
   client: PoolClient,
@@ -28,6 +68,8 @@ export const createNotification = async (
      VALUES ($1, $2, $3, $4, $5)`,
     [n.userId, n.type, n.title, n.body, JSON.stringify(n.data ?? {})],
   );
+
+  await queueEmailCopy(client, n.userId, n.title, n.body);
 };
 
 // A plain Google Maps search link: no API key needed. It searches for the

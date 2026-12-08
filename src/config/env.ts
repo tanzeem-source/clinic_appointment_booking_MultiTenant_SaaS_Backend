@@ -27,6 +27,14 @@ const envSchema = z.object({
   RESEND_API_KEY: z.string().min(1, "RESEND_API_KEY is required"),
   EMAIL_FROM: z.string().default("Auth <onboarding@resend.dev>"),
 
+  // Send a copy of every inbox notification by email. Leave this off until a
+  // sending domain is verified in Resend: before that, only your own Resend
+  // address can receive mail, so every other recipient would fail.
+  EMAIL_MIRROR_NOTIFICATIONS: z
+    .string()
+    .optional()
+    .transform((v) => v?.trim().toLowerCase() === "true"),
+
   OTP_EXPIRY_MINUTES: z.coerce.number().default(10),
   OTP_MAX_ATTEMPTS: z.coerce.number().default(5),
   OTP_RESEND_COOLDOWN_SECONDS: z.coerce.number().default(60),
@@ -51,7 +59,7 @@ const envSchema = z.object({
 
   BOOKING_HOLD_MINUTES: z.coerce.number().int().positive().default(10),
 
-  // Shown at the top of every receipt PDF.
+  // Shown at the top of every receipt PDF and in every email.
   PLATFORM_NAME: z.string().min(1).default("Clinic Booking Platform"),
   PLATFORM_ADDRESS: z.string().optional(),
 

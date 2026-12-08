@@ -1,4 +1,6 @@
 import { pool } from "../config/db";
+import { env } from "../config/env";
+import { kickEmailOutbox } from "./email-outbox.service";
 
 export type ReminderStage = "EXPIRING_7D" | "EXPIRING_1D" | "EXPIRED";
 
@@ -57,7 +59,9 @@ const buildMessage = (
 // Creates the reminder that applies right now, if it hasn't been sent yet for
 // this expiry date. Safe to call as often as you like: the unique dedupeKey
 // means a stage is only ever stored once per expiry date, and renewing moves
-// the expiry date, so the next cycle gets fresh reminders.
+// the expiry date, so the next cycle gets fresh reminders. When email copies
+// are switched on, the email is queued by the same statement, and only if the
+// reminder was actually new.
 //
 // Only subscriptions that are currently ACTIVE with an expiry date get
 // reminders, so a clinic that never subscribed isn't nagged.
@@ -85,11 +89,20 @@ export const ensureSubscriptionReminders = async (
   const type =
     stage === "EXPIRED" ? "SUBSCRIPTION_EXPIRED" : "SUBSCRIPTION_EXPIRING";
   const dedupeKey = `SUBSCRIPTION_${stage}_${expiresAt.toISOString()}`;
+  const mirror = env.EMAIL_MIRROR_NOTIFICATIONS;
 
-  await pool.query(
-    `INSERT INTO "Notification" ("userId", type, title, body, data, "dedupeKey")
-     VALUES ($1, $2, $3, $4, $5, $6)
-     ON CONFLICT ("userId", "dedupeKey") WHERE "dedupeKey" IS NOT NULL DO NOTHING`,
+  const result = await pool.query(
+    `WITH inserted AS (
+       INSERT INTO "Notification" ("userId", type, title, body, data, "dedupeKey")
+       VALUES ($1, $2, $3, $4, $5, $6)
+       ON CONFLICT ("userId", "dedupeKey") WHERE "dedupeKey" IS NOT NULL DO NOTHING
+       RETURNING "userId"
+     )
+     INSERT INTO "EmailOutbox" ("userId", "toEmail", title, body)
+     SELECT u.id, u.email, $3, $4
+     FROM "User" u
+     JOIN inserted i ON i."userId" = u.id
+     WHERE $7::boolean = TRUE AND u."emailNotifications" = TRUE AND u."isActive" = TRUE`,
     [
       userId,
       type,
@@ -97,6 +110,9 @@ export const ensureSubscriptionReminders = async (
       body,
       JSON.stringify({ stage, expiresAt: expiresAt.toISOString() }),
       dedupeKey,
+      mirror,
     ],
   );
+
+  if (mirror && (result.rowCount ?? 0) > 0) kickEmailOutbox();
 };

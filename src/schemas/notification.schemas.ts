@@ -12,3 +12,7 @@ export const ListNotificationsQuerySchema = z.object({
 export const NotificationIdParamSchema = z.object({
   id: z.string().uuid("Invalid notification id"),
 });
+
+export const SetEmailPreferenceSchema = z.object({
+  enabled: z.boolean({ error: "enabled must be true or false" }),
+});

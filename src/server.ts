@@ -16,6 +16,7 @@ import devRoutes from "./dev/dev.route";
 import liveDevRoutes from "./dev/live.route";
 import { handleWebhook } from "./controllers/payment.controller";
 import { startRealtimeFanout } from "./services/realtime.service";
+import { startEmailOutbox } from "./services/email-outbox.service";
 import { errorHandler, notFoundHandler } from "./middlewares/error.middleware";
 
 const app = express();
@@ -66,4 +67,5 @@ app.use(errorHandler);
 app.listen(env.PORT, () => {
   console.log(`[server]: Server is running at http://localhost:${env.PORT}`);
   startRealtimeFanout();
+  startEmailOutbox();
 });

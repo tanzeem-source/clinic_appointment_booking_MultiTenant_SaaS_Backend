@@ -5,6 +5,7 @@ import { asyncHandler, AppError } from "../middlewares/error.middleware";
 import {
   ListNotificationsQuerySchema,
   NotificationIdParamSchema,
+  SetEmailPreferenceSchema,
 } from "../schemas/notification.schemas";
 import { ensureSubscriptionReminders } from "../services/subscription-reminder.service";
 
@@ -115,5 +116,48 @@ export const markAllNotificationsRead = asyncHandler(
     );
 
     return res.status(200).json({ updated: result.rowCount ?? 0 });
+  },
+);
+
+// Whether this person also gets notifications by email. Security emails
+// (verification and reset codes) are not affected by this setting.
+export const getEmailPreference = asyncHandler(
+  async (req: AuthenticatedRequest, res: Response) => {
+    const userId = req.user?.userId;
+    if (!userId) throw new AppError("Not authenticated.", 401);
+
+    const result = await pool.query(
+      'SELECT "emailNotifications" FROM "User" WHERE id = $1',
+      [userId],
+    );
+    if (result.rows.length === 0) throw new AppError("Account not found.", 404);
+
+    return res.status(200).json({ enabled: result.rows[0].emailNotifications });
+  },
+);
+
+export const setEmailPreference = asyncHandler(
+  async (req: AuthenticatedRequest, res: Response) => {
+    const userId = req.user?.userId;
+    if (!userId) throw new AppError("Not authenticated.", 401);
+
+    const { enabled } = SetEmailPreferenceSchema.parse(req.body);
+
+    const result = await pool.query(
+      'UPDATE "User" SET "emailNotifications" = $1 WHERE id = $2 RETURNING "emailNotifications"',
+      [enabled, userId],
+    );
+    if (result.rows.length === 0) throw new AppError("Account not found.", 404);
+
+    // Turning it off also drops anything still waiting to be sent, so the choice
+    // takes effect straight away. (An email already being sent can still arrive.)
+    if (!enabled) {
+      await pool.query(
+        `DELETE FROM "EmailOutbox" WHERE "userId" = $1 AND status = 'PENDING'`,
+        [userId],
+      );
+    }
+
+    return res.status(200).json({ enabled: result.rows[0].emailNotifications });
   },
 );
