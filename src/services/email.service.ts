@@ -99,6 +99,13 @@ export const sendOtpEmail = async (
   otp: string,
   subject: string,
 ): Promise<void> => {
+
+  // TEMPORARY: print the code in the terminal while Resend only delivers to your own address.
+  // Remove this block once a sending domain is verified in Resend.
+  if (env.NODE_ENV !== "production") {
+    console.log(`[DEV OTP] ${subject} | ${to} | ${otp}`);
+  }
+  
   const minutes = env.OTP_EXPIRY_MINUTES;
   const text = `Your verification code is: ${otp}\n\nThis code expires in ${minutes} minutes. If you did not request it, you can ignore this email.`;
   const bodyHtml =

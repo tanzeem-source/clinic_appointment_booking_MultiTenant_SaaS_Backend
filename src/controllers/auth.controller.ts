@@ -484,3 +484,23 @@ export const resetPassword = asyncHandler(
       });
   },
 );
+
+// Who is logged in right now? The frontend calls this when the app loads and after
+// login / OTP verification, because login itself does not return the user.
+// authenticateJWT has already checked the cookie, the token version and isActive.
+export const me = asyncHandler(
+  async (req: AuthenticatedRequest, res: Response) => {
+    const userId = req.user?.userId;
+    if (!userId) throw new AppError("Not authenticated.", 401);
+
+    const result = await pool.query(
+      'SELECT id, name, email, role, "tenantId" FROM "User" WHERE id = $1',
+      [userId],
+    );
+    const user = result.rows[0];
+    if (!user) throw new AppError("Not authenticated.", 401);
+
+    res.set("Cache-Control", "no-store");
+    return res.status(200).json({ user });
+  },
+);
