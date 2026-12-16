@@ -26,7 +26,12 @@ export const authenticateJWT = asyncHandler(
     try {
       payload = verifyToken(token);
     } catch (err) {
-      return res.status(403).json({ error: "Invalid or expired session." });
+      // 401, not 403: a bad or expired cookie means "log in again", the same
+      // as a revoked session. 403 is kept for "logged in but not allowed".
+      return res.status(401).json({
+        error: "Your session has expired. Please log in again.",
+        code: "SESSION_INVALID",
+      });
     }
 
     const result = await pool.query(
