@@ -7,6 +7,7 @@ import { asyncHandler, AppError } from "../middlewares/error.middleware";
 import { VerifyPaymentSchema } from "../schemas/payment.schemas";
 import {
   activateSubscription,
+  fetchCapturedPayment,
   isSubscriptionActive,
   verifyPaymentSignature,
   verifyWebhookSignature,
@@ -137,7 +138,57 @@ export const verifySubscriptionPayment = asyncHandler(
       throw new AppError("Payment verification failed.", 400);
     }
 
-    await activateSubscription(razorpay_order_id, razorpay_payment_id);
+    // The signature only proves the browser holds a real order/payment pair.
+    // Ask Razorpay directly whether the money was captured, for this order,
+    // in INR, and for how much.
+    const check = await fetchCapturedPayment(
+      razorpay_order_id,
+      razorpay_payment_id,
+    );
+
+    if (!check.ok) {
+      if (check.reason === "FETCH_FAILED") {
+        throw new AppError(
+          "Could not confirm the payment with Razorpay right now. Please try again shortly.",
+          502,
+        );
+      }
+      if (check.reason === "NOT_CAPTURED") {
+        // Payment exists but isn't captured yet. The payment.captured webhook
+        // will activate the subscription when it is.
+        return res.status(202).json({
+          message:
+            "Payment received but not captured yet. Your subscription will activate automatically once it is.",
+        });
+      }
+      console.error(
+        `Subscription verify rejected (${check.reason}) for order ${razorpay_order_id}, payment ${razorpay_payment_id}`,
+      );
+      throw new AppError("Payment verification failed.", 400);
+    }
+
+    const result = await activateSubscription(
+      razorpay_order_id,
+      razorpay_payment_id,
+      check.amount,
+    );
+
+    if (result === "AMOUNT_MISMATCH") {
+      throw new AppError(
+        "Payment amount does not match the order. Please contact support.",
+        400,
+      );
+    }
+    if (result === "UNKNOWN_ORDER") {
+      throw new AppError("Order not found.", 404);
+    }
+    if (result === "ALREADY_PAID") {
+      return res
+        .status(200)
+        .json({
+          message: "This payment was already applied. Subscription is active.",
+        });
+    }
 
     return res
       .status(200)

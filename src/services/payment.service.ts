@@ -1,12 +1,24 @@
 import crypto from "crypto";
 import { pool } from "../config/db";
 import { env } from "../config/env";
+import { razorpay } from "../config/razorpay";
 
 export type ActivationResult =
   | "ACTIVATED"
   | "ALREADY_PAID"
   | "UNKNOWN_ORDER"
   | "AMOUNT_MISMATCH";
+
+export type CapturedPaymentCheck =
+  | { ok: true; amount: number }
+  | {
+      ok: false;
+      reason:
+        | "NOT_CAPTURED"
+        | "ORDER_MISMATCH"
+        | "CURRENCY_MISMATCH"
+        | "FETCH_FAILED";
+    };
 
 const safeEqual = (a: string, b: string): boolean => {
   const bufA = Buffer.from(a, "utf8");
@@ -40,6 +52,35 @@ export const verifyWebhookSignature = (
   return safeEqual(expected, signature);
 };
 
+// Asks Razorpay directly (server to server) what happened to this payment.
+// The checkout signature only proves the browser holds a valid order/payment
+// pair; it says nothing about the amount or whether the money was captured.
+// Callers must still compare the returned amount with the amount they stored.
+export const fetchCapturedPayment = async (
+  orderId: string,
+  paymentId: string,
+): Promise<CapturedPaymentCheck> => {
+  let payment;
+  try {
+    payment = await razorpay.payments.fetch(paymentId);
+  } catch (err) {
+    console.error(`Razorpay payment fetch failed for ${paymentId}:`, err);
+    return { ok: false, reason: "FETCH_FAILED" };
+  }
+
+  if (payment.order_id !== orderId) {
+    return { ok: false, reason: "ORDER_MISMATCH" };
+  }
+  if (payment.currency !== "INR") {
+    return { ok: false, reason: "CURRENCY_MISMATCH" };
+  }
+  if (payment.status !== "captured") {
+    return { ok: false, reason: "NOT_CAPTURED" };
+  }
+
+  return { ok: true, amount: Number(payment.amount) };
+};
+
 export const isSubscriptionActive = (
   status: string,
   expiresAt: Date | string | null,
@@ -53,10 +94,13 @@ export const isSubscriptionActive = (
 // verified a signature first. Safe to call twice for the same order (the
 // browser confirmation and the webhook can both arrive): the row lock plus
 // the PAID check make the second call a no-op.
+//
+// paidAmount is REQUIRED (in paise): it is the amount Razorpay says was
+// captured, and it must equal the amount stored when the order was created.
 export const activateSubscription = async (
   orderId: string,
   paymentId: string,
-  paidAmount?: number,
+  paidAmount: number,
 ): Promise<ActivationResult> => {
   const client = await pool.connect();
   try {
@@ -76,7 +120,10 @@ export const activateSubscription = async (
       await client.query("COMMIT");
       return "ALREADY_PAID";
     }
-    if (paidAmount !== undefined && paidAmount !== payment.amount) {
+    if (paidAmount !== payment.amount) {
+      console.error(
+        `Subscription AMOUNT_MISMATCH: order ${orderId}, expected ${payment.amount} paise, Razorpay reports ${paidAmount}`,
+      );
       await client.query("COMMIT");
       return "AMOUNT_MISMATCH";
     }

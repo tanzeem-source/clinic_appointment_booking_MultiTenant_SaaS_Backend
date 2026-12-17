@@ -1,11 +1,13 @@
 import crypto from 'crypto';
 import { env } from '../config/env';
 
+// Cryptographically secure 6-digit code (100000-999999). randomInt picks
+// uniformly from the range, with no modulo bias.
 export const generateOtp = (): string => {
-  return Math.floor(100000 + Math.random() * 900000).toString();
+  return crypto.randomInt(100000, 1000000).toString();
 };
 
-// Only the hash is ever stored — a DB leak alone can't be used to verify OTPs.
+// Only the hash is ever stored, so the plain code isn't sitting in the database.
 export const hashOtp = (otp: string): string => {
   return crypto.createHash('sha256').update(otp).digest('hex');
 };

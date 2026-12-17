@@ -132,60 +132,96 @@ export const registerClinic = asyncHandler(
 export const verifyOTP = asyncHandler(async (req: Request, res: Response) => {
   const { email, otp } = VerifyOTPSchema.parse(req.body);
 
-  const userRes = await pool.query('SELECT * FROM "User" WHERE email = $1', [
-    email,
-  ]);
-  const user = userRes.rows[0];
+  // Claim one attempt atomically BEFORE comparing the code. Every guess uses
+  // up an attempt in a single statement, so parallel requests can't get past
+  // the attempt limit. It only matches an unverified account with an
+  // unexpired code that still has attempts left.
+  const claimRes = await pool.query(
+    `UPDATE "User" SET "otpAttempts" = "otpAttempts" + 1
+     WHERE email = $1
+       AND "isVerified" IS NOT TRUE
+       AND "otpCode" IS NOT NULL
+       AND "otpExpiresAt" > NOW()
+       AND "otpAttempts" < $2
+     RETURNING id, role, "tenantId", "tokenVersion", "otpCode"`,
+    [email, env.OTP_MAX_ATTEMPTS],
+  );
+  const claimed = claimRes.rows[0];
 
-  if (!user) throw new AppError("User not found.", 404);
-  if (user.isVerified)
-    throw new AppError("This account is already verified.", 409);
+  if (!claimed) {
+    // The claim failed, so no guess was tested. This read only decides which
+    // message to show; it is not what enforces the limit.
+    const stateRes = await pool.query(
+      'SELECT "isVerified", "otpCode", "otpExpiresAt", "otpAttempts" FROM "User" WHERE email = $1',
+      [email],
+    );
+    const state = stateRes.rows[0];
 
-  if (!user.otpCode || !user.otpExpiresAt) {
+    if (!state) throw new AppError("User not found.", 404);
+    if (state.isVerified)
+      throw new AppError("This account is already verified.", 409);
+    if (!state.otpCode || !state.otpExpiresAt) {
+      throw new AppError(
+        "No pending verification code. Please request a new one.",
+        410,
+      );
+    }
+    if (new Date(state.otpExpiresAt).getTime() <= Date.now()) {
+      throw new AppError(
+        "Verification code has expired. Please request a new one.",
+        410,
+      );
+    }
+    if (state.otpAttempts >= env.OTP_MAX_ATTEMPTS) {
+      throw new AppError(
+        "Too many incorrect attempts. Please request a new code.",
+        429,
+      );
+    }
+    // The row changed between the claim and this read (for example a new
+    // code was issued). Ask the caller to start again.
     throw new AppError(
-      "No pending verification code. Please request a new one.",
+      "Verification code is no longer valid. Please request a new one.",
       410,
     );
   }
-  if (new Date(user.otpExpiresAt).getTime() < Date.now()) {
-    throw new AppError(
-      "Verification code has expired. Please request a new one.",
-      410,
-    );
-  }
-  if (user.otpAttempts >= env.OTP_MAX_ATTEMPTS) {
-    throw new AppError(
-      "Too many incorrect attempts. Please request a new code.",
-      429,
-    );
-  }
 
-  if (hashOtp(otp) !== user.otpCode) {
-    await pool.query(
-      'UPDATE "User" SET "otpAttempts" = "otpAttempts" + 1 WHERE id = $1',
-      [user.id],
-    );
+  const submittedHash = hashOtp(otp);
+
+  if (submittedHash !== claimed.otpCode) {
+    // The attempt was already counted by the claim above.
     throw new AppError("Invalid OTP.", 401);
   }
 
-  await pool.query(
-    `UPDATE "User" SET "isVerified" = TRUE, "otpCode" = NULL, "otpExpiresAt" = NULL, "otpAttempts" = 0
-     WHERE id = $1`,
-    [user.id],
+  // Single use: only succeeds if the code is still the one that was just
+  // checked, and the account is still unverified. A second request with the
+  // same code finds nothing.
+  const verifyRes = await pool.query(
+    `UPDATE "User"
+     SET "isVerified" = TRUE, "otpCode" = NULL, "otpExpiresAt" = NULL, "otpAttempts" = 0
+     WHERE id = $1 AND "otpCode" = $2 AND "isVerified" IS NOT TRUE
+     RETURNING id`,
+    [claimed.id, submittedHash],
   );
+  if (verifyRes.rows.length === 0) {
+    throw new AppError(
+      "Verification code is no longer valid. Please request a new one.",
+      410,
+    );
+  }
 
   const token = signToken({
-    userId: user.id,
-    role: user.role,
-    tenantId: user.tenantId || null,
-    tokenVersion: user.tokenVersion,
+    userId: claimed.id,
+    role: claimed.role,
+    tenantId: claimed.tenantId || null,
+    tokenVersion: claimed.tokenVersion,
   });
   res.cookie(AUTH_COOKIE_NAME, token, getAuthCookieOptions());
 
   return res.status(200).json({
     message: "Account verified successfully.",
-    role: user.role,
-    tenantId: user.tenantId,
+    role: claimed.role,
+    tenantId: claimed.tenantId,
   });
 });
 
@@ -401,12 +437,10 @@ export const forgotPassword = asyncHandler(
       }
     }
 
-    return res
-      .status(200)
-      .json({
-        message:
-          "If an account exists for that email, a reset code has been sent.",
-      });
+    return res.status(200).json({
+      message:
+        "If an account exists for that email, a reset code has been sent.",
+    });
   },
 );
 
@@ -477,11 +511,9 @@ export const resetPassword = asyncHandler(
     // A reset is the way out of a login lockout.
     await pool.query('DELETE FROM "LoginAttempt" WHERE email = $1', [email]);
 
-    return res
-      .status(200)
-      .json({
-        message: "Password updated. You can now log in with your new password.",
-      });
+    return res.status(200).json({
+      message: "Password updated. You can now log in with your new password.",
+    });
   },
 );
 

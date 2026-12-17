@@ -175,6 +175,10 @@ export type ConfirmResult =
 // The ONLY place a booking becomes CONFIRMED. Called from the browser
 // confirmation and the webhook; safe to call repeatedly for the same order.
 //
+// paidAmount is REQUIRED (in paise): it is the amount Razorpay says was
+// captured. Callers must get it from Razorpay (the webhook event, or a
+// server-side payment fetch), never from the browser.
+//
 // A late payment is honoured if the booking row still belongs to this very
 // order (nobody reclaimed the slot) AND the doctor hasn't since been marked
 // unavailable on that date. Otherwise — or if the paid amount doesn't match
@@ -189,7 +193,7 @@ export type ConfirmResult =
 export const confirmBooking = async (
   orderId: string,
   paymentId: string,
-  paidAmount?: number,
+  paidAmount: number,
 ): Promise<ConfirmResult> => {
   const peek = await pool.query(
     'SELECT "bookingId" FROM "BookingPayment" WHERE "razorpayOrderId" = $1',
@@ -231,7 +235,12 @@ export const confirmBooking = async (
     }
 
     // status === 'CREATED'
-    const amountOk = paidAmount === undefined || paidAmount === bp.amount;
+    const amountOk = paidAmount === bp.amount;
+    if (!amountOk) {
+      console.error(
+        `Booking AMOUNT_MISMATCH: order ${orderId}, expected ${bp.amount} paise, Razorpay reports ${paidAmount}. Refunding.`,
+      );
+    }
     const slotStillOurs =
       !!booking &&
       booking.razorpayOrderId === orderId &&
